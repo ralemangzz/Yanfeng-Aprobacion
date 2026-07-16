@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Visto Bueno</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="Style.css">
+
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+const STORAGE_KEY = 'documents-list';
+let documents = [];
+let currentUser = '';
+let currentView = 'bandeja'; // bandeja | mios | todas
+let openDocId = null;
+let showNewModal = false;
+let newForm = null;
+let loaded = false;
+
+function uid(){ return 'S-' + Math.random().toString(36).slice(2,7).toUpperCase(); }
+
+function freshForm(){
+  return {
+    title:'', description:'', type:'Contrato', priority:'Media',
+    approvers:['','']
+  };
+}
+
+async function loadDocs(){
+  try{
+    const res = await window.storage.get(STORAGE_KEY, true);
+    documents = res ? JSON.parse(res.value) : [];
+  }catch(e){
+    documents = [];
+  }
+  loaded = true;
+  render();
+}
+
+async function saveDocs(){
+  try{
+    await window.storage.set(STORAGE_KEY, JSON.stringify(documents), true);
+  }catch(e){
+    console.error('Error guardando', e);
+    toast('No se pudo guardar. Intenta de nuevo.');
+  }
+}
+
+let toastTimeout;
+function toast(msg){
+  const el = document.getElementById('toast-el');
+  if(el) el.remove();
+  const div = document.createElement('div');
+  div.className='toast';
+  div.id='toast-el';
+  div.textContent = msg;
+  document.body.appendChild(div);
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(()=>div.remove(), 2600);
+}
+
+function statusOf(doc){
+  const steps = doc.approvers;
+  if(steps.some(s=>s.status==='rechazado')) return 'rejected';
+  if(steps.every(s=>s.status==='aprobado')) return 'approved';
+  if(steps.some(s=>s.status==='aprobado')) return 'review';
+  return 'pending';
+}
+function statusLabel(s){
+  return {pending:'Pendiente', review:'En revisión', approved:'Aprobado', rejected:'Rechazado'}[s];
+}
+function currentStepIndex(doc){
+  for(let i=0;i<doc.approvers.length;i++){
+    if(doc.approvers[i].status==='pendiente') return i;
+  }
+  return -1;
+}
+
+function myPendingDocs(){
+  return documents.filter(d=>{
+    const idx = currentStepIndex(d);
+    if(idx===-1) return false;
+    return d.approvers[idx].name.trim().toLowerCase() === currentUser.trim().toLowerCase();
+  });
+}
+function myRequestedDocs(){
+  return documents.filter(d=> d.createdBy.trim().toLowerCase() === currentUser.trim().toLowerCase());
+}
+
+function escapeHtml(s){
+  return (s||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function priorityDotClass(p){
+Float32Array
+  return 'priority-' + p.toLowerCase().replace('í','i');
+}
+
+function render(){
+  const root = document.getElementById('root');
+  if(!loaded){
+    root.innerHTML = '<div style="padding:60px;text-align:center;color:#6B6F76;font-family:Inter,sans-serif;">Cargando…</div>';
+    return;
+  }
+
+  const pending = myPendingDocs();
+  const mine = myRequestedDocs();
+
+  let listForView, title, desc, emptyText;
+  if(currentView==='bandeja'){
+    listForView = pending; title='Bandeja de aprobación';
+    desc = 'Solicitudes que esperan tu decisión.';
+    emptyText = currentUser ? 'No tienes nada pendiente de aprobar. Buen trabajo.' : 'Escribe tu nombre en la barra lateral para ver tu bandeja.';
+  } else if(currentView==='mios'){
+    listForView = mine; title='Mis solicitudes';
+    desc = 'Documentos y contratos que has enviado a aprobar.';
+    emptyText = currentUser ? 'Aún no has creado ninguna solicitud.' : 'Escribe tu nombre en la barra lateral para ver tus solicitudes.';
+  } else {
+    listForView = documents; title='Todas las solicitudes';
+    desc = 'Registro completo de la organización.';
+    emptyText = 'Todavía no hay solicitudes. Crea la primera.';
+  }
+  listForView = [...listForView].sort((a,b)=> b.createdAt - a.createdAt);
+
+  root.innerHTML = `
+    <div class="app">
+      <div class="sidebar">
+        <div class="brand">
+          <div class="brand-mark">
+            <img src= ./images/yanfeng.png alt="Yanfeng Logo">
+          </div>
+          <div class="brand-sub">Aprobación de documentos</div>
+        </div>
+        <div class="whoami">
+          <label>Actuando como</label>
+          <input id="user-input" type="text" placeholder="Tu nombre" value="${escapeHtml(currentUser)}" />
+          <label>Departamento</label>
+           <input id="user-input" type="text" placeholder="Departamento" value="${escapeHtml(currentUser)}" />
+        </div>
+        <div class="nav">
+          <button class="nav-item ${currentView==='bandeja'?'active':''}" data-view="bandeja">
+            <span>Bandeja</span><span class="count">${pending.length}</span>
+          </button>
+          <button class="nav-item ${currentView==='mios'?'active':''}" data-view="mios">
+            <span>Mis solicitudes</span><span class="count">${mine.length}</span>
+          </button>
+          <button class="nav-item ${currentView==='todas'?'active':''}" data-view="todas">
+            <span>Todas</span><span class="count">${documents.length}</span>
+          </button>
+        </div>
+        <button class="new-btn" id="new-btn">+ Nueva solicitud</button>
+      </div>
+      <div class="main">
+        ${openDocId ? renderDetail(openDocId) : renderList(listForView, title, desc, emptyText)}
+      </div>
+    </div>
+    ${showNewModal ? renderModal() : ''}
+  `;
+
+  attachEvents();
+}
+
+function renderList(list, title, desc, emptyText){
+  return `
+    <div class="view-header">
+      <div>
+        <div class="view-title">${title}</div>
+        <div class="view-desc">${desc}</div>
+      </div>
+    </div>
+    ${list.length===0 ? `
+      <div class="empty-state">
+        <strong>Nada por aquí todavía</strong>
+        ${escapeHtml(emptyText)}
+      </div>
+    ` : `
+      <div class="doc-list">
+        ${list.map(d=>renderCard(d)).join('')}
+      </div>
+    `}
+  `;
+}
+
+function renderCard(d){
+  const st = statusOf(d);
+  const curIdx = currentStepIndex(d);
+  return `
+    <div class="doc-card" data-open="${d.id}">
+      <div class="doc-card-top">
+        <div>
+          <div class="doc-title">${escapeHtml(d.title)}</div>
+          <div class="doc-id">${d.id} · ${d.type}</div>
+        </div>
+        <span class="badge ${st}">${statusLabel(st)}</span>
+      </div>
+      <div class="doc-meta">
+        <span><span class="priority-dot ${priorityDotClass(d.priority)}"></span>Prioridad ${d.priority}</span>
+        <span>Solicitado por ${escapeHtml(d.createdBy)}</span>
+        <span>${new Date(d.createdAt).toLocaleDateString('es-ES', {day:'numeric', month:'short'})}</span>
+      </div>
+      <div class="chain-mini">
+        ${d.approvers.map((a,i)=>{
+          let cls='step-dot';
+          if(a.status==='aprobado') cls+=' done';
+          else if(a.status==='rechazado') cls+=' rejected';
+          else if(i===curIdx) cls+=' current';
+          return `<span class="${cls}" title="${escapeHtml(a.name)}"></span>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderDetail(id){
+  const d = documents.find(x=>x.id===id);
+  if(!d){ openDocId=null; return renderList(documents,'Todas','','No hay solicitudes.'); }
+  const st = statusOf(d);
+  const curIdx = currentStepIndex(d);
+  const isMyTurn = curIdx!==-1 && d.approvers[curIdx].name.trim().toLowerCase()===currentUser.trim().toLowerCase();
+
+  return `
+    <button class="detail-back" id="back-btn">&larr; Volver</button>
+    <div class="detail-head">
+      <div class="detail-head-top">
+        <div>
+          <div class="detail-title">${escapeHtml(d.title)}</div>
+        </div>
+        <span class="badge ${st}">${statusLabel(st)}</span>
+      </div>
+      <div class="detail-desc">${escapeHtml(d.description) || 'Sin descripción adicional.'}</div>
+      <div class="detail-meta-row">
+        <span>${d.id}</span>
+        <span>${d.type}</span>
+        <span><span class="priority-dot ${priorityDotClass(d.priority)}"></span> Prioridad ${d.priority}</span>
+        <span>Solicitado por ${escapeHtml(d.createdBy)}</span>
+        <span>${new Date(d.createdAt).toLocaleDateString('es-ES', {day:'numeric', month:'long', year:'numeric'})}</span>
+      </div>
+    </div>
+
+    <div class="timeline">
+      ${d.approvers.map((a,i)=>{
+        let circleCls='tl-circle', icon='', statusCls='waiting', statusText='Esperando su turno';
+        if(a.status==='aprobado'){circleCls+=' approved'; icon='✓'; statusCls='approved'; statusText='Aprobó';}
+        else if(a.status==='rechazado'){circleCls+=' rejected'; icon='✕'; statusCls='rejected'; statusText='Rechazó';}
+        else if(i===curIdx){circleCls+=' current'; icon=(i+1); statusCls='current'; statusText='Pendiente de su aprobación';}
+        else{icon=(i+1);}
+        const lineDone = a.status==='aprobado';
+        const isLast = i===d.approvers.length-1;
+        return `
+          <div class="tl-step">
+            <div class="tl-marker">
+              <div class="${circleCls}">${icon}</div>
+              ${!isLast ? `<div class="tl-line ${lineDone?'done':''}"></div>` : ''}
+            </div>
+            <div class="tl-content">
+              <div class="tl-name">${escapeHtml(a.name)}</div>
+              <div class="tl-status-label ${statusCls}">${statusText}</div>
+              ${a.comment ? `<div class="tl-comment">${escapeHtml(a.comment)}</div>` : ''}
+              ${a.actedAt ? `<div class="tl-time">${new Date(a.actedAt).toLocaleString('es-ES', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'})}</div>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+
+    ${isMyTurn ? `
+      <div class="action-box">
+        <h3>Tu decisión, ${escapeHtml(currentUser)}</h3>
+        <div class="field" style="margin-bottom:0;">
+          <label>Comentario (opcional)</label>
+          <textarea id="decision-comment" placeholder="Añade contexto a tu decisión..."></textarea>
+        </div>
+        <div class="action-buttons">
+          <button class="btn btn-approve" id="approve-btn">Aprobar</button>
+          <button class="btn btn-reject" id="reject-btn">Rechazar</button>
+        </div>
+      </div>
+    ` : ''}
+  `;
+}
+
+function renderModal(){
+  const f = newForm;
+  return `
+    <div class="overlay" id="overlay">
+      <div class="modal">
+        <h2>Nueva solicitud</h2>
+        <div class="sub">Envía un documento o contrato a aprobación.</div>
+
+        <div class="field">
+          <label>Título</label>
+          <input type="text" id="f-title" placeholder="Ej. Contrato de servicios — Proveedor X" value="${escapeHtml(f.title)}" />
+        </div>
+        <div class="field">
+          <label>Descripción</label>
+          <textarea id="f-desc" placeholder="Contexto breve para quienes aprueban...">${escapeHtml(f.description)}</textarea>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>Tipo</label>
+            <select id="f-type">
+              ${['Contrato','Documento legal','Política interna','Otro'].map(t=>`<option ${f.type===t?'selected':''}>${t}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Prioridad</label>
+            <select id="f-priority">
+              ${['Alta','Media','Baja'].map(p=>`<option ${f.priority===p?'selected':''}>${p}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Cadena de aprobación (en orden)</label>
+          ${f.approvers.map((a,i)=>`
+            <div class="approver-row">
+              <span class="step-num">${i+1}</span>
+              <input type="text" data-approver-idx="${i}" placeholder="Nombre del aprobador" value="${escapeHtml(a)}" />
+              ${f.approvers.length>1 ? `<button class="icon-btn" data-remove-approver="${i}">✕</button>` : ''}
+            </div>
+          `).join('')}
+          <button class="add-approver" id="add-approver-btn">+ Añadir otro aprobador</button>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn btn-secondary" id="cancel-modal">Cancelar</button>
+          <button class="btn btn-primary" id="submit-modal">Enviar solicitud</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function showStamp(kind){
+  const div = document.createElement('div');
+  div.className='stamp-overlay';
+  div.innerHTML = `<div class="stamp ${kind} stamp-fade">${kind==='approved'?'Aprobado':'Rechazado'}</div>`;
+  document.body.appendChild(div);
+  setTimeout(()=>div.remove(), 1600);
+}
+
+function attachEvents(){
+  const userInput = document.getElementById('user-input');
+  if(userInput){
+    userInput.addEventListener('change', e=>{
+      currentUser = e.target.value;
+      render();
+    });
+    userInput.addEventListener('keydown', e=>{ if(e.key==='Enter'){ currentUser=e.target.value; render(); }});
+  }
+
+  document.querySelectorAll('[data-view]').forEach(btn=>{
+    btn.addEventListener('click', ()=>{ currentView=btn.dataset.view; openDocId=null; render(); });
+  });
+
+  const newBtn = document.getElementById('new-btn');
+  if(newBtn) newBtn.addEventListener('click', ()=>{
+    if(!currentUser.trim()){ toast('Escribe tu nombre en la barra lateral primero.'); return; }
+    newForm = freshForm();
+    showNewModal = true;
+    render();
+  });
+
+  document.querySelectorAll('[data-open]').forEach(card=>{
+    card.addEventListener('click', ()=>{ openDocId = card.dataset.open; render(); });
+  });
+
+  const backBtn = document.getElementById('back-btn');
+  if(backBtn) backBtn.addEventListener('click', ()=>{ openDocId=null; render(); });
+
+  const approveBtn = document.getElementById('approve-btn');
+  const rejectBtn = document.getElementById('reject-btn');
+  if(approveBtn) approveBtn.addEventListener('click', ()=>decide('aprobado'));
+  if(rejectBtn) rejectBtn.addEventListener('click', ()=>decide('rechazado'));
+
+  // Modal events
+  const overlay = document.getElementById('overlay');
+  if(overlay){
+    overlay.addEventListener('click', e=>{ if(e.target===overlay){ showNewModal=false; render(); } });
+    document.getElementById('cancel-modal').addEventListener('click', ()=>{ showNewModal=false; render(); });
+    document.getElementById('f-title').addEventListener('input', e=> newForm.title=e.target.value);
+    document.getElementById('f-desc').addEventListener('input', e=> newForm.description=e.target.value);
+    document.getElementById('f-type').addEventListener('change', e=> newForm.type=e.target.value);
+    document.getElementById('f-priority').addEventListener('change', e=> newForm.priority=e.target.value);
+    document.querySelectorAll('[data-approver-idx]').forEach(inp=>{
+      inp.addEventListener('input', e=>{
+        newForm.approvers[parseInt(e.target.dataset.approverIdx)] = e.target.value;
+      });
+    });
+    document.querySelectorAll('[data-remove-approver]').forEach(btn=>{
+      btn.addEventListener('click', ()=>{
+        newForm.approvers.splice(parseInt(btn.dataset.removeApprover),1);
+        render();
+      });
+    });
+    document.getElementById('add-approver-btn').addEventListener('click', ()=>{
+      newForm.approvers.push('');
+      render();
+    });
+    document.getElementById('submit-modal').addEventListener('click', submitNew);
+  }
+}
+
+async function submitNew(){
+  const f = newForm;
+  if(!f.title.trim()){ toast('Ponle un título a la solicitud.'); return; }
+  const approvers = f.approvers.map(a=>a.trim()).filter(Boolean);
+  if(approvers.length===0){ toast('Añade al menos un aprobador.'); return; }
+
+  const doc = {
+    id: uid(),
+    title: f.title.trim(),
+    description: f.description.trim(),
+    type: f.type,
+    priority: f.priority,
+    createdBy: currentUser,
+    createdAt: Date.now(),
+    approvers: approvers.map(name=>({name, status:'pendiente', comment:'', actedAt:null}))
+  };
+  documents.push(doc);
+  showNewModal = false;
+  openDocId = doc.id;
+  render();
+  await saveDocs();
+  toast('Solicitud enviada.');
+}
+
+async function decide(decision){
+  const d = documents.find(x=>x.id===openDocId);
+  if(!d) return;
+  const idx = currentStepIndex(d);
+  if(idx===-1) return;
+  const comment = document.getElementById('decision-comment').value.trim();
+  d.approvers[idx].status = decision;
+  d.approvers[idx].comment = comment;
+  d.approvers[idx].actedAt = Date.now();
+  render();
+  showStamp(decision==='aprobado' ? 'approved' : 'rejected');
+  await saveDocs();
+}
+
+loadDocs();
+</script>
+</body>
+</html>
